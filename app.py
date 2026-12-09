@@ -1880,8 +1880,31 @@ def load_play_by_play(season: int) -> pd.DataFrame:
     raise last_err or RuntimeError(f"PBP load failed for {season}")
 
 
+
+def _nflverse_version() -> str:
+    """Cheap HEAD request on nflverse schedules to detect when fresh data is published.
+    Returns a short identifier (Last-Modified / ETag) that changes every time nflverse
+    re-publishes the schedules CSV. Used as a cache-busting key on load_schedules so the
+    cache auto-invalidates on every nflverse push — no admin button, no waiting for TTL.
+    Falls back to the current 5-minute bucket if the HEAD request fails, which still
+    gives reasonable auto-refresh behavior without relying on nflverse's headers."""
+    try:
+        r = requests.head(
+            "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv",
+            allow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=3,
+        )
+        return (r.headers.get("Last-Modified")
+                or r.headers.get("ETag")
+                or r.headers.get("X-GitHub-Request-Id", ""))[:40]
+    except Exception:
+        import time
+        return f"ttl-bucket-{int(time.time() // 300)}"
+
+
 @st.cache_data(show_spinner=False, ttl=300)  # tightened cache — results refresh fast
-def load_schedules() -> pd.DataFrame:
+def _load_schedules_cached(_version: str = "",) -> pd.DataFrame:
     # GitHub tightened rate limits on /raw/master/ URLs — Railway now gets 403.
     # The nflverse releases URL is the stable fallback and always works.
     # Try releases first (works everywhere), fall back to raw if ever needed.
@@ -1910,6 +1933,14 @@ def load_schedules() -> pd.DataFrame:
             last_err = e
             continue
     raise last_err or RuntimeError("Schedule load failed from all URLs")
+
+
+
+def load_schedules() -> pd.DataFrame:
+    """Public schedules loader. Threads the nflverse version-key through so the cache
+    auto-invalidates whenever nflverse publishes new data (plus the 5-minute TTL safety
+    net). All existing callers work unchanged."""
+    return _load_schedules_cached(_nflverse_version())
 
 
 @st.cache_data(show_spinner=False)
