@@ -772,7 +772,7 @@ def authenticate(username: str, password: str) -> dict:
 # ═══════════════════════════════════════════════════════════════════════════
 # LOGIN PAGE
 # ═══════════════════════════════════════════════════════════════════════════
-@st.cache_data(show_spinner=False, ttl=86400)  # 24-hour cache
+@st.cache_data(show_spinner=False, ttl=600)  # tightened cache — results refresh fast  # 24-hour cache
 def get_marquee_stats() -> dict:
     """
     Compute the headline stats (backtest 2022-2024 + current season live if available)
@@ -1365,7 +1365,7 @@ def backfill_season_picks(season: int, epa_thresh: float, sp_min: float, sp_max:
     return weeks_logged, picks_written
 
 
-@st.cache_data(show_spinner=False, ttl=1800)
+@st.cache_data(show_spinner=False, ttl=300)  # tightened cache — results refresh fast
 def settle_picks_history(season: int) -> pd.DataFrame:
     """
     Auto-settle unresolved picks in picks_history.csv by joining against
@@ -1510,7 +1510,7 @@ def add_bet(bet_dict: dict):
 # ═══════════════════════════════════════════════════════════════════════════
 # LIVE ODDS
 # ═══════════════════════════════════════════════════════════════════════════
-@st.cache_data(show_spinner=False, ttl=3600)
+@st.cache_data(show_spinner=False, ttl=600)  # tightened cache — results refresh fast
 def fetch_live_odds() -> pd.DataFrame:
     if not ODDS_API_KEY:
         return pd.DataFrame()
@@ -1862,7 +1862,7 @@ def qb_status_badge_html(qb_info: dict, side_label: str) -> str:
 # ═══════════════════════════════════════════════════════════════════════════
 # nflverse LOADERS
 # ═══════════════════════════════════════════════════════════════════════════
-@st.cache_data(show_spinner=False, ttl=3600)
+@st.cache_data(show_spinner=False, ttl=1800)  # tightened cache — results refresh fast
 def load_play_by_play(season: int) -> pd.DataFrame:
     # nflverse PBP is only on the releases URL — this one works reliably
     urls = [
@@ -1880,7 +1880,7 @@ def load_play_by_play(season: int) -> pd.DataFrame:
     raise last_err or RuntimeError(f"PBP load failed for {season}")
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
+@st.cache_data(show_spinner=False, ttl=300)  # tightened cache — results refresh fast
 def load_schedules() -> pd.DataFrame:
     # GitHub tightened rate limits on /raw/master/ URLs — Railway now gets 403.
     # The nflverse releases URL is the stable fallback and always works.
