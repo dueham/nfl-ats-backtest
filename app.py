@@ -792,11 +792,13 @@ def get_marquee_stats() -> dict:
         "live_cover_rate": None,
         "live_season": "2026",
     }
-    # Make sure picks_history is current before we read it — auto-backfill
-    # fills any completed week missing from history. Cached + idempotent, so
-    # this is cheap on repeat visits and harmless if it fails.
+    # Make sure picks_history is current AND settled before we read it.
+    # Backfill fills any completed week missing from history; settle fills
+    # ats_result on any row logged live without a result. Both are cached,
+    # idempotent, and silent on failure — cheap on repeat visits.
     try:
         _auto_backfill_current_season(_nflverse_version(), 2026)
+        settle_picks_history(2026)
     except Exception:
         pass
     # Try to update from real picks_history if it exists
@@ -1306,12 +1308,21 @@ def backfill_season_picks(season: int, epa_thresh: float, sp_min: float, sp_max:
         # Dedupe by game identity
         scored = scored.drop_duplicates(subset=["home_team", "away_team"], keep="first").reset_index(drop=True)
 
-        # Filter to only new picks (skip games already in picks_history)
+        # Filter to only new picks (skip games already in picks_history) — but
+        # ALSO update existing unsettled rows so a pick logged live with ats_result=NaN
+        # gets backfilled with the final result once games are done.
         new_rows = []
+        existing_updates = []  # (mask_tuple, ats_result, cover_margin)
         now = datetime.now().isoformat(timespec="seconds")
         for _, row in scored.iterrows():
             key = (season, wk, row["home_team"], row["away_team"])
             if key in existing_keys:
+                # Row already logged — but might be unsettled. Compute the result
+                # from the backtest score and queue an update to ats_result/margin.
+                _score_ats = row.get("ats_result")
+                if _score_ats in ("COVER", "NO_COVER", "PUSH"):
+                    _cm = float(row.get("ats_diff", 0) or 0) if _score_ats != "PUSH" else 0.0
+                    existing_updates.append((key, _score_ats, _cm))
                 continue
             # Compute ats_result + cover_margin from the backtest result
             ats_result = row.get("ats_result", np.nan)
@@ -1355,9 +1366,31 @@ def backfill_season_picks(season: int, epa_thresh: float, sp_min: float, sp_max:
             existing_keys.add(key)
             picks_written += 1
 
-        if new_rows:
-            new_df = pd.DataFrame(new_rows)
-            combined = pd.concat([existing, new_df], ignore_index=True)
+        # Apply updates to existing unsettled rows BEFORE writing
+        if existing_updates:
+            # Force ats_result to object dtype so string assignment works
+            existing["ats_result"] = existing["ats_result"].astype(object)
+            existing["cover_margin"] = pd.to_numeric(existing["cover_margin"], errors="coerce")
+            for (es, ew, eh, ea), ar, cm in existing_updates:
+                # Only update if currently unsettled
+                m = (
+                    (existing["season"] == es)
+                    & (existing["week"] == ew)
+                    & (existing["home_team"] == eh)
+                    & (existing["away_team"] == ea)
+                    & ~existing["ats_result"].isin(["COVER", "NO_COVER", "PUSH"])
+                )
+                if m.any():
+                    existing.loc[m, "ats_result"] = ar
+                    existing.loc[m, "cover_margin"] = cm
+                    picks_written += 1
+
+        if new_rows or existing_updates:
+            if new_rows:
+                new_df = pd.DataFrame(new_rows)
+                combined = pd.concat([existing, new_df], ignore_index=True)
+            else:
+                combined = existing
             if {"season", "week", "home_team", "away_team"}.issubset(combined.columns):
                 combined = combined.drop_duplicates(
                     subset=["season", "week", "home_team", "away_team"], keep="last"
@@ -1365,7 +1398,8 @@ def backfill_season_picks(season: int, epa_thresh: float, sp_min: float, sp_max:
             try:
                 combined.to_csv(PICKS_FILE, index=False)
                 existing = combined
-                weeks_logged += 1
+                if new_rows:
+                    weeks_logged += 1
             except Exception:
                 pass
 
@@ -2352,6 +2386,10 @@ try:
     # and the previous season had late picks that never got logged live
     if _ab_season > 2025:
         _auto_backfill_current_season(_nflverse_version(), _ab_season - 1)
+    # SETTLE too — fills ats_result on any row that backfill didn't catch
+    # (e.g. rows logged live with ats_result=NaN that still haven't been resolved
+    # by the normal LIVE RESULTS tab flow). Cached 5-min, idempotent, safe.
+    settle_picks_history(_ab_season)
 except Exception:
     pass  # silent — must never break page load
 
