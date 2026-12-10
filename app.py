@@ -1935,6 +1935,35 @@ def _nflverse_freshness_display() -> tuple:
     return ("unknown", -1, False)
 
 
+@st.cache_data(show_spinner=False, ttl=600)  # auto-backfill checked every 10 min
+def _auto_backfill_current_season(_version_key: str, season: int = 2026) -> tuple:
+    """Auto-fill picks_history for any completed week missing from history.
+    
+    Fixes the long-standing problem where a week's results don't show up unless
+    someone happened to view the picks tab during that week (which triggers the
+    log_picks_snapshot call). Now the moment any user — admin or not — opens the
+    app, every completed week gets backfilled automatically within 10 minutes.
+    
+    Uses the default thresholds that match the admin sidebar defaults. Returns
+    (weeks_added, picks_written). Silent on failure so a backfill blip never
+    breaks page load."""
+    try:
+        # Default thresholds match admin sidebar defaults
+        return backfill_season_picks(
+            season=season,
+            epa_thresh=0.10,
+            sp_min=3.0,
+            sp_max=10.0,
+            rest=1,
+            late=14,
+            min_prior=1,
+        )
+    except Exception:
+        return (0, 0)
+
+
+
+
 
 
 @st.cache_data(show_spinner=False, ttl=300)  # tightened cache — results refresh fast
@@ -2433,6 +2462,14 @@ st.markdown(
     f'</div>',
     unsafe_allow_html=True,
 )
+
+# AUTO-BACKFILL: fill any completed week missing from picks_history, every 10 min.
+# Fixes the gap where weeks never show up because nobody viewed the picks tab during that week.
+try:
+    _auto_backfill_current_season(_nflverse_version())
+except Exception:
+    pass
+
 
 
 # Build tabs list — admin gets an extra Admin panel tab
