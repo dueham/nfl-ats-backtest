@@ -792,6 +792,13 @@ def get_marquee_stats() -> dict:
         "live_cover_rate": None,
         "live_season": "2026",
     }
+    # Make sure picks_history is current before we read it — auto-backfill
+    # fills any completed week missing from history. Cached + idempotent, so
+    # this is cheap on repeat visits and harmless if it fails.
+    try:
+        _auto_backfill_current_season(_nflverse_version(), 2026)
+    except Exception:
+        pass
     # Try to update from real picks_history if it exists
     try:
         picks = load_picks_history()
@@ -2332,6 +2339,24 @@ def render_odds_board(row: pd.Series, sharp_team_abbr: str, sharp_is_home: bool)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# AUTO-BACKFILL — runs on EVERY visit (authed or not) so public landing page
+# marquee + authed TRACK RECORD tab both stay current without any admin action.
+# Cached per (nflverse version, season) + 10-min TTL so it's basically free
+# on repeat visits.
+# ═══════════════════════════════════════════════════════════════════════════
+try:
+    _ab_sched = load_schedules()
+    _ab_season, _ = get_current_nfl_context(_ab_sched)
+    _auto_backfill_current_season(_nflverse_version(), _ab_season)
+    # Also backfill the previous season in case we're early in a new season
+    # and the previous season had late picks that never got logged live
+    if _ab_season > 2025:
+        _auto_backfill_current_season(_nflverse_version(), _ab_season - 1)
+except Exception:
+    pass  # silent — must never break page load
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # AUTH GATE
 # ═══════════════════════════════════════════════════════════════════════════
 if "auth_user" not in st.session_state:
@@ -2462,14 +2487,6 @@ st.markdown(
     f'</div>',
     unsafe_allow_html=True,
 )
-
-# AUTO-BACKFILL: fill any completed week missing from picks_history, every 10 min.
-# Fixes the gap where weeks never show up because nobody viewed the picks tab during that week.
-try:
-    _auto_backfill_current_season(_nflverse_version())
-except Exception:
-    pass
-
 
 
 # Build tabs list — admin gets an extra Admin panel tab
