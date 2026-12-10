@@ -1903,6 +1903,40 @@ def _nflverse_version() -> str:
         return f"ttl-bucket-{int(time.time() // 300)}"
 
 
+@st.cache_data(show_spinner=False, ttl=120)  # re-check every 2 min
+def _nflverse_freshness_display() -> tuple:
+    """Returns (pretty_string, minutes_old, is_stale) based on nflverse's Last-Modified header.
+    Used to display 'Data fresh X min ago' on the app header so users can see data age at a glance.
+    is_stale is True if data is older than 36 hours, which on Tue/Wed means nflverse is lagging."""
+    from email.utils import parsedate_to_datetime
+    from datetime import datetime, timezone
+    try:
+        r = requests.head(
+            "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv",
+            allow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=3,
+        )
+        lm = r.headers.get("Last-Modified")
+        if lm:
+            dt = parsedate_to_datetime(lm)
+            now = datetime.now(timezone.utc)
+            mins = int((now - dt).total_seconds() / 60)
+            is_stale = mins > 2160  # 36h
+            if mins < 60:
+                return (f"{mins} min ago", mins, is_stale)
+            hrs = mins // 60
+            if hrs < 24:
+                return (f"{hrs}h {mins % 60}m ago", mins, is_stale)
+            days = hrs // 24
+            return (f"{days}d {hrs % 24}h ago", mins, is_stale)
+    except Exception:
+        pass
+    return ("unknown", -1, False)
+
+
+
+
 @st.cache_data(show_spinner=False, ttl=300)  # tightened cache — results refresh fast
 def _load_schedules_cached(_version: str = "",) -> pd.DataFrame:
     # GitHub tightened rate limits on /raw/master/ URLs — Railway now gets 403.
@@ -2386,6 +2420,20 @@ with st.sidebar:
 # ═══════════════════════════════════════════════════════════════════════════
 has_odds_key = bool(ODDS_API_KEY)
 header_banner("live" if has_odds_key else "warn")
+
+# DATA FRESHNESS INDICATOR — so users can see at a glance whether the app is current
+_fresh_str, _fresh_mins, _fresh_stale = _nflverse_freshness_display()
+_fresh_color = "#9BAE85" if (_fresh_mins >= 0 and not _fresh_stale) else "#D4A537"
+_fresh_label = "LIVE DATA" if (_fresh_mins >= 0 and not _fresh_stale) else "DATA STALE"
+st.markdown(
+    f'<div style="text-align:center; margin: -8px 0 12px 0;'
+    f' font-family: \'Barlow Condensed\', sans-serif; font-size: 11px; letter-spacing: 2px;'
+    f' color: {_fresh_color};">'
+    f'{_fresh_label} · nflverse updated {_fresh_str}'
+    f'</div>',
+    unsafe_allow_html=True,
+)
+
 
 # Build tabs list — admin gets an extra Admin panel tab
 tab_labels = ["THIS WEEK'S PICKS", "🏆 2026 LIVE RESULTS", "📊 TRACK RECORD", "BET TRACKING", "HISTORICAL BACKTEST"]
